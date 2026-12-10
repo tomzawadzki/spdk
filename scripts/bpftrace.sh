@@ -26,4 +26,7 @@ fi
 [[ -n $BPF_PROGRAM ]]
 [[ -n $ECHO_PROGRAM ]] && echo "$BPF_PROGRAM"
 
+# Drop remote debuginfod lookups for the traced process, see scripts/bpf/gen.py.
+# Local debuginfo is still used.
+unset DEBUGINFOD_URLS
 bpftrace -p $1 -e "$BPF_PROGRAM" ${BPF_OUTFILE:+-o "$BPF_OUTFILE"}

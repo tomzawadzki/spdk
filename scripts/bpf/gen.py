@@ -18,7 +18,13 @@ class TraceProcess:
         self._probes = self._init_probes()
 
     def _init_probes(self):
-        lines = subprocess.check_output(['bpftrace', '-l', '-p', str(self._pid)], text=True)
+        # bpftrace -l -p reads every ELF the process maps. With DEBUGINFOD_URLS set, it also
+        # asks the debuginfod server for their debuginfo. Fedora's server doesn't have
+        # locally built SPDK binaries, so those lookups only cost time, and they block for
+        # as long as the server takes. The SPDK probes resolve from local ELF symbols and
+        # USDT notes. This drops only the remote lookups; local debuginfo is still used.
+        env = {k: v for k, v in os.environ.items() if k != 'DEBUGINFOD_URLS'}
+        lines = subprocess.check_output(['bpftrace', '-l', '-p', str(self._pid)], text=True, env=env)
         probes = {}
         for line in lines.split('\n'):
             parts = line.split(':')
