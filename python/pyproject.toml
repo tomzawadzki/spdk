@@ -61,6 +61,7 @@ mcp = [
 dev = [
     "grpcio",
     "grpcio-tools",
+    "hatchling",
     "ijson",
     "jinja2",
     "meson",
