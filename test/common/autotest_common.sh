@@ -278,7 +278,9 @@ _LCOV_LLVM=1
 _LCOV=$LCOV_MAIN
 [[ $CC == *clang* || $SPDK_TEST_FUZZER -eq 1 ]] && _LCOV=$_LCOV_LLVM
 
-_lcov_opt[_LCOV_LLVM]="--gcov-tool $rootdir/test/fuzz/llvm/llvm-gcov.sh"
+# llvm-cov gcov doesn't report function end lines, and lcov can't derive them
+# for compiler-generated functions that have no line records
+_lcov_opt[_LCOV_LLVM]="--gcov-tool $rootdir/test/fuzz/llvm/llvm-gcov.sh --rc derive_function_end_line=0"
 _lcov_opt[_LCOV_MAIN]=""
 
 lcov_opt=${_lcov_opt[_LCOV]}
