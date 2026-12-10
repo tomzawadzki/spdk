@@ -288,10 +288,12 @@ lcov_opt=${_lcov_opt[_LCOV]}
 # pass our valgrind desire on to unittest.sh
 if [ $SPDK_RUN_VALGRIND -eq 0 ]; then
 	export valgrind=''
-else
-	# unset all DEBUGINFOD_* vars that may affect our valgrind instance
-	unset -v "${!DEBUGINFOD_@}"
 fi
+
+# With DEBUGINFOD_URLS set, valgrind, gdb, bpftrace and other elfutils users download
+# missing debuginfo from those servers. Fedora sets it in /etc/profile.d. Tests must
+# not depend on a remote server, so leave them with local debuginfo only.
+unset -v "${!DEBUGINFOD_@}"
 
 if [ "$(uname -s)" = "Linux" ]; then
 	HUGEMEM=${HUGEMEM:-4096}
