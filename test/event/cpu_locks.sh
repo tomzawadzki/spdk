@@ -18,47 +18,27 @@ cleanup() {
 	rm -f /var/tmp/spdk_cpu_lock*
 }
 
+# The callers start the app with -m 0x1, so check the lock of core 0. Find the
+# lock in /proc/locks by the device and inode of the file the path names now.
+# That is the file another app opens and locks to claim the core. /proc/locks
+# shows the device of the superblock, which findmnt reports. On btrfs, st_dev
+# from stat is a different device.
 locks_exist() {
-	lslocks -p "$1" | grep -q "spdk_cpu_lock"
-}
+	local pid=$1 lock=/var/tmp/spdk_cpu_lock_000 major minor file locks
 
-dump_lock_diagnostics() {
-	local pid=$1
+	if [[ ! -e $lock ]]; then
+		echo "$lock does not exist, expected a lock held by pid $pid"
+		return 1
+	fi
 
-	echo "=== LOCK DIAGNOSTICS for PID $pid ==="
-	echo "--- Process alive? ---"
-	kill -0 "$pid" && echo "YES" || echo "NO"
-	echo "--- Lock files on disk ---"
-	ls -la /var/tmp/spdk_cpu_lock* || echo "(none)"
-	echo "--- /proc/locks WRITE entries ---"
-	grep WRITE /proc/locks || echo "(no WRITE locks)"
-	echo "--- lslocks (excl. hugepages) ---"
-	lslocks | grep -v hugepage || echo "(none)"
-	echo "--- lslocks -p $pid (excl. hugepages) ---"
-	lslocks -p "$pid" | grep -v hugepage
-	echo "--- /proc/$pid/fd -> lock files ---"
-	ls -la /proc/"$pid"/fd/ | grep spdk_cpu_lock || echo "(no fd links to spdk_cpu_lock)"
-	echo "--- lslocks version ---"
-	lslocks --version
-	echo "=== END DIAGNOSTICS ==="
-}
-
-# Wait for locks to appear (e.g. after framework_enable_cpumask_locks or app start).
-# Retries to avoid race with lslocks/proc visibility (see issue #2920).
-wait_for_locks() {
-	local pid=$1
-	local max_retries=10
-	local i
-
-	for ((i = 0; i < max_retries; i++)); do
-		if locks_exist "$pid"; then
-			return 0
-		fi
-		sleep 0.2
-	done
-
-	dump_lock_diagnostics "$pid"
-	return 1
+	IFS=": " read -r major minor < <(findmnt -no MAJ:MIN -T "$lock")
+	file=$(printf '%02x:%02x:%s' "$major" "$minor" "$(stat -c %i "$lock")")
+	locks=$(grep " $file " /proc/locks) || true
+	if ! grep -qE "^[0-9]+: POSIX +ADVISORY +WRITE $pid $file 0 EOF$" <<< "$locks"; then
+		echo "$lock ($file) has no POSIX write lock held by pid $pid, its locks are:"
+		echo "${locks:-(none)}"
+		return 1
+	fi
 }
 
 no_locks() {
@@ -85,7 +65,7 @@ default_locks() {
 	spdk_tgt_pid=$!
 	waitforlisten "$spdk_tgt_pid"
 
-	wait_for_locks "$spdk_tgt_pid"
+	locks_exist "$spdk_tgt_pid"
 	killprocess "$spdk_tgt_pid"
 
 	NOT waitforlisten "$spdk_tgt_pid"
@@ -107,7 +87,7 @@ default_locks_via_rpc() {
 
 	rpc_cmd framework_enable_cpumask_locks
 
-	wait_for_locks "$spdk_tgt_pid"
+	locks_exist "$spdk_tgt_pid"
 
 	killprocess "$spdk_tgt_pid"
 }
@@ -123,7 +103,7 @@ non_locking_app_on_locked_coremask() {
 	spdk_tgt_pid2=$!
 	waitforlisten "$spdk_tgt_pid2" "$rpc_sock2"
 
-	wait_for_locks "$spdk_tgt_pid"
+	locks_exist "$spdk_tgt_pid"
 
 	killprocess "$spdk_tgt_pid"
 	killprocess "$spdk_tgt_pid2"
@@ -141,7 +121,7 @@ locking_app_on_unlocked_coremask() {
 	spdk_tgt_pid2=$!
 	waitforlisten "$spdk_tgt_pid2" "$rpc_sock2"
 
-	wait_for_locks "$spdk_tgt_pid2"
+	locks_exist "$spdk_tgt_pid2"
 
 	killprocess "$spdk_tgt_pid"
 	killprocess "$spdk_tgt_pid2"
@@ -158,7 +138,7 @@ locking_app_on_locked_coremask() {
 	spdk_tgt_pid2=$!
 	NOT waitforlisten "$spdk_tgt_pid2" "$rpc_sock2"
 
-	wait_for_locks "$spdk_tgt_pid"
+	locks_exist "$spdk_tgt_pid"
 
 	killprocess "$spdk_tgt_pid"
 }
