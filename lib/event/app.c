@@ -60,7 +60,7 @@ static struct spdk_app g_spdk_app;
 static spdk_msg_fn g_start_fn = NULL;
 static void *g_start_arg = NULL;
 static bool g_delay_subsystem_init = false;
-static bool g_shutdown_sig_received = false;
+static volatile sig_atomic_t g_shutdown_sig_received = false;
 static char *g_executable_name;
 static struct spdk_app_opts g_default_opts;
 static int g_core_locks[SPDK_CONFIG_MAX_LCORES];
@@ -1097,6 +1097,8 @@ spdk_app_start(struct spdk_app_opts *opts_user, spdk_msg_fn start_fn,
 void
 spdk_app_fini(void)
 {
+	/* The signal handler sends a message to the app thread, which spdk_reactors_fini() frees. */
+	g_shutdown_sig_received = true;
 	spdk_trace_cleanup();
 	spdk_reactors_fini();
 	spdk_env_fini();
