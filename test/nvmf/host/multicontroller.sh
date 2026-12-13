@@ -103,14 +103,15 @@ if [[ -n "$NVMF_SECOND_INITIATOR_IP" ]]; then
 		-a $NVMF_FIRST_TARGET_IP -s $NVMF_PORT -f ipv4 -n nqn.2016-06.io.spdk:cnode2 \
 		-i $NVMF_FIRST_INITIATOR_IP
 	[[ $("$rpc_py" nvmf_subsystem_get_qpairs nqn.2016-06.io.spdk:cnode2 \
-		| jq -r '.[].peer_address.traddr') == "$NVMF_FIRST_INITIATOR_IP" ]]
+		| jq -r '.[].peer_address.traddr' | sort -u) == "$NVMF_FIRST_INITIATOR_IP" ]]
 	"$rpc_py" -s "$bdevperf_rpc_sock" bdev_nvme_detach_controller nvme1
+	waitforcondition '[[ $("$rpc_py" nvmf_subsystem_get_qpairs nqn.2016-06.io.spdk:cnode2 | jq length) == 0 ]]'
 
 	"$rpc_py" -s "$bdevperf_rpc_sock" bdev_nvme_attach_controller -b nvme1 -t $TEST_TRANSPORT \
 		-a $NVMF_FIRST_TARGET_IP -s $NVMF_PORT -f ipv4 -n nqn.2016-06.io.spdk:cnode2 \
 		-i $NVMF_SECOND_INITIATOR_IP
 	[[ $("$rpc_py" nvmf_subsystem_get_qpairs nqn.2016-06.io.spdk:cnode2 \
-		| jq -r '.[].peer_address.traddr') == "$NVMF_SECOND_INITIATOR_IP" ]]
+		| jq -r '.[].peer_address.traddr' | sort -u) == "$NVMF_SECOND_INITIATOR_IP" ]]
 fi
 
 killprocess $bdevperf_pid
