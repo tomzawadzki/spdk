@@ -96,19 +96,12 @@ function run_bdev_perf() {
 	$rpc_py -s /var/tmp/bdevperf.sock framework_wait_init
 
 	# Expand the trap to clean up bdevperf if something goes wrong
-	trap 'process_shm --id $NVMF_APP_SHM_ID; kill -9 $perfpid || true; nvmftestfini; exit 1' SIGINT SIGTERM EXIT
+	trap 'process_shm --id $NVMF_APP_SHM_ID; clean_bdev_perf; nvmftestfini; exit 1' SIGINT SIGTERM EXIT
 }
 
 function clean_bdev_perf() {
-	# TODO: Right now the NVMe-oF initiator will not correctly detect broken connections
-	# and so it will never shut down. Just kill it.
-	kill -9 $perfpid || true
-
-	# Since we abruptly terminate $perfpid above, we need to do some cleanup on our own.
-	# In particular, we need to get rid of the cpu lock files that may potentially prevent
-	# the next instance of bdevperf from running.
-	# FIXME: Can't we just SIGTERM $perfpid above?
-	rm -f /var/tmp/spdk_cpu_lock*
+	killprocess "${perfpid:-}" || true
+	perfpid=
 }
 
 # Add a host, start I/O, remove host, re-add host
