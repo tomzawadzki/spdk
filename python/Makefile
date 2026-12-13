@@ -12,6 +12,11 @@ ifeq ($(VIRTUAL_ENV),)
 USE_SYSTEM_PYTHON += --system
 endif
 
+ifeq ($(PYTHON_NO_BUILD_ISOLATION),y)
+BUILD_ISOLATION := --no-isolation
+UV_BUILD_ISOLATION := --no-build-isolation
+endif
+
 all: spdk/version.py
 
 clean:
@@ -25,13 +30,13 @@ spdk/version.py: $(SPDK_ROOT_DIR)/VERSION
 		$(shell echo -n \"$(version_suffix)\" | sed 's/-pre/rc0/g' | tr -d -) > spdk/version.py
 
 build: spdk/version.py
-	$(Q)python -m build $(SPDK_ROOT_DIR)/python/
+	$(Q)python -m build $(BUILD_ISOLATION) $(SPDK_ROOT_DIR)/python/
 
 check: build
 	$(Q)python -m twine check $(SPDK_ROOT_DIR)/python/dist/*
 
 install:
-	$(Q)uv pip install $(USE_SYSTEM_PYTHON) --prefix=$(DESTDIR)$(CONFIG_PREFIX) $(SPDK_ROOT_DIR)/python
+	$(Q)uv pip install $(USE_SYSTEM_PYTHON) $(UV_BUILD_ISOLATION) --prefix=$(DESTDIR)$(CONFIG_PREFIX) $(SPDK_ROOT_DIR)/python
 	$(Q)rm -rf $(SPDK_ROOT_DIR)/python/spdk.egg-info $(DESTDIR)$(CONFIG_PREFIX)/.lock
 
 uninstall:

@@ -298,7 +298,7 @@ header_dependency_check() {
 }
 
 test_make_install() {
-	$MAKE $MAKEFLAGS install DESTDIR="$SPDK_WORKSPACE" prefix=/usr
+	$MAKE $MAKEFLAGS install DESTDIR="$SPDK_WORKSPACE" prefix=/usr PYTHON_NO_BUILD_ISOLATION=y
 }
 
 test_make_uninstall() {
