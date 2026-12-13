@@ -27,6 +27,10 @@ else ifeq ($(CONFIG_UBSAN),y)
 VFIO_USER_CFG_OPTS += -Db_sanitize=undefined
 endif
 
+ifeq ($(CONFIG_UBSAN)-$(CONFIG_FUZZER),y-y)
+VFIO_USER_CFLAGS += -fno-sanitize=pointer-overflow
+endif
+
 ifeq ($(CC_TYPE)-$(CONFIG_SHARED),clang-y)
 ifneq ($(filter y,$(CONFIG_ASAN) $(CONFIG_UBSAN)),)
 # Clang links the sanitizer runtime into executables only, not shared libraries.
