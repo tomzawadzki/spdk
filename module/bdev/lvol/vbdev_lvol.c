@@ -20,6 +20,19 @@ struct vbdev_lvol_io {
 static TAILQ_HEAD(, lvol_store_bdev) g_spdk_lvol_pairs = TAILQ_HEAD_INITIALIZER(
 			g_spdk_lvol_pairs);
 
+struct vbdev_lvs_create_req {
+	spdk_lvs_op_with_handle_complete	cb_fn;
+	void					*cb_arg;
+	struct spdk_bs_dev			*bs_dev;
+	struct spdk_bdev			*base_bdev;
+	bool					base_bdev_removed;
+	TAILQ_ENTRY(vbdev_lvs_create_req)	link;
+};
+
+/* Lvol stores being created; they are not in g_spdk_lvol_pairs until creation completes. */
+static TAILQ_HEAD(, vbdev_lvs_create_req) g_lvs_create_reqs = TAILQ_HEAD_INITIALIZER(
+			g_lvs_create_reqs);
+
 static int vbdev_lvs_init(void);
 static void vbdev_lvs_fini_start(void);
 static int vbdev_lvs_get_ctx_size(void);
@@ -144,6 +157,13 @@ static void
 vbdev_lvs_hotremove_cb(struct spdk_bdev *bdev)
 {
 	struct lvol_store_bdev *lvs_bdev;
+	struct vbdev_lvs_create_req *req;
+
+	TAILQ_FOREACH(req, &g_lvs_create_reqs, link) {
+		if (req->base_bdev == bdev) {
+			req->base_bdev_removed = true;
+		}
+	}
 
 	lvs_bdev = vbdev_get_lvs_bdev_by_bdev(bdev);
 	if (lvs_bdev != NULL) {
@@ -168,17 +188,43 @@ vbdev_lvs_base_bdev_event_cb(enum spdk_bdev_event_type type, struct spdk_bdev *b
 }
 
 static void
+_vbdev_lvs_create_unload_cb(void *cb_arg, int lvserrno)
+{
+	struct vbdev_lvs_create_req *req = cb_arg;
+
+	if (lvserrno != 0) {
+		SPDK_ERRLOG("Could not unload lvstore created on a removed bdev: %s\n",
+			    spdk_strerror(-lvserrno));
+	}
+
+	req->cb_fn(req->cb_arg, NULL, -ENODEV);
+	free(req);
+}
+
+static void
 _vbdev_lvs_create_cb(void *cb_arg, struct spdk_lvol_store *lvs, int lvserrno)
 {
-	struct spdk_lvs_with_handle_req *req = cb_arg;
+	struct vbdev_lvs_create_req *req = cb_arg;
 	struct lvol_store_bdev *lvs_bdev;
 	struct spdk_bdev *bdev = req->base_bdev;
 	struct spdk_bs_dev *bs_dev = req->bs_dev;
+
+	assert(spdk_thread_is_app_thread(NULL));
+	TAILQ_REMOVE(&g_lvs_create_reqs, req, link);
 
 	if (lvserrno != 0) {
 		assert(lvs == NULL);
 		SPDK_ERRLOG("Cannot create lvol store bdev\n");
 		goto end;
+	}
+
+	if (req->base_bdev_removed || g_shutdown_started) {
+		lvserrno = spdk_lvs_unload(lvs, _vbdev_lvs_create_unload_cb, req);
+		if (lvserrno == -ENOMEM) {
+			/* spdk_lvs_unload() calls the callback on its other errors. */
+			_vbdev_lvs_create_unload_cb(req, lvserrno);
+		}
+		return;
 	}
 
 	lvserrno = spdk_bs_bdev_claim(bs_dev, &g_lvol_if);
@@ -215,10 +261,12 @@ vbdev_lvs_create_ext(const char *base_bdev_name, const char *name, uint32_t clus
 		     uint32_t md_page_size, spdk_lvs_op_with_handle_complete cb_fn, void *cb_arg)
 {
 	struct spdk_bs_dev *bs_dev;
-	struct spdk_lvs_with_handle_req *lvs_req;
+	struct vbdev_lvs_create_req *lvs_req;
 	struct spdk_lvs_opts opts;
 	int rc;
 	int len;
+
+	assert(spdk_thread_is_app_thread(NULL));
 
 	if (base_bdev_name == NULL) {
 		SPDK_ERRLOG("missing base_bdev_name param\n");
@@ -286,9 +334,11 @@ vbdev_lvs_create_ext(const char *base_bdev_name, const char *name, uint32_t clus
 	lvs_req->base_bdev = bs_dev->get_base_bdev(bs_dev);
 	lvs_req->cb_fn = cb_fn;
 	lvs_req->cb_arg = cb_arg;
+	TAILQ_INSERT_TAIL(&g_lvs_create_reqs, lvs_req, link);
 
 	rc = spdk_lvs_init(bs_dev, &opts, _vbdev_lvs_create_cb, lvs_req);
 	if (rc < 0) {
+		TAILQ_REMOVE(&g_lvs_create_reqs, lvs_req, link);
 		free(lvs_req);
 		bs_dev->destroy(bs_dev);
 		return rc;

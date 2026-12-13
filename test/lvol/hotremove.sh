@@ -100,6 +100,60 @@ function test_hotremove_lvol_store_base_with_lvols() {
 	check_leftover_devices
 }
 
+function get_num_write_ops() {
+	rpc_cmd bdev_get_iostat --names "$1" | jq -r '.bdevs[0].num_write_ops'
+}
+
+function start_lvs_create() {
+	create_out=$(mktemp)
+	"$rootdir/scripts/rpc.py" -t 30 bdev_lvol_create_lvstore delay0 lvs_test &> "$create_out" &
+	create_pid=$!
+}
+
+function wait_lvs_create_failed() {
+	local rc=0
+
+	wait "$create_pid" || rc=$?
+	create_pid=
+	((rc != 0))
+	grep -q '"code": -32602' "$create_out"
+	grep -q "\"message\": \"$1\"" "$create_out"
+	rm -f "$create_out"
+	rpc_cmd bdev_lvol_get_lvstores -l lvs_test && return 1
+	return 0
+}
+
+function test_hotremove_lvol_store_base_during_create() {
+	malloc_name=$(rpc_cmd bdev_malloc_create $MALLOC_SIZE_MB $MALLOC_BS)
+	rpc_cmd bdev_delay_create -b "$malloc_name" -d delay0 -r 0 -t 0 -w 2000000 -n 2000000
+
+	start_lvs_create
+	waitforcondition '(($(get_num_write_ops "$malloc_name") >= 1))'
+	RPC_PIPE_TIMEOUT=30 rpc_cmd bdev_delay_delete delay0
+	wait_lvs_create_failed "No such device"
+
+	rpc_cmd bdev_malloc_delete "$malloc_name"
+	check_leftover_devices
+}
+
+function cleanup() {
+	local i
+
+	if [[ -n ${create_pid:-} ]]; then
+		kill "$create_pid" || true
+		wait "$create_pid" || true
+	fi
+	rm -f "${create_out:-}"
+
+	kill "$spdk_pid" || true
+	for ((i = 0; i < 30; i++)); do
+		kill -0 "$spdk_pid" 2> /dev/null || break
+		sleep 1
+	done
+	kill -9 "$spdk_pid" 2> /dev/null || true
+	wait "$spdk_pid" || true
+}
+
 function test_bdev_lvol_delete_lvstore_with_clones() {
 	local snapshot_name1=snapshot1 snapshot_uuid1
 	local snapshot_name2=snapshot2 snapshot_uuid2
@@ -205,13 +259,14 @@ function test_unregister_lvol_bdev() {
 
 $SPDK_BIN_DIR/spdk_tgt &
 spdk_pid=$!
-trap 'killprocess "$spdk_pid"; exit 1' SIGINT SIGTERM EXIT
+trap 'cleanup; exit 1' SIGINT SIGTERM EXIT
 waitforlisten $spdk_pid
 
 run_test "test_hotremove_lvol_store" test_hotremove_lvol_store
 run_test "test_hotremove_lvol_store_multiple_lvols" test_hotremove_lvol_store_multiple_lvols
 run_test "test_hotremove_lvol_store_base" test_hotremove_lvol_store_base
 run_test "test_hotremove_lvol_store_base_with_lvols" test_hotremove_lvol_store_base_with_lvols
+run_test "test_hotremove_lvol_store_base_during_create" test_hotremove_lvol_store_base_during_create
 run_test "test_bdev_lvol_delete_lvstore_with_clones" test_bdev_lvol_delete_lvstore_with_clones
 run_test "test_unregister_lvol_bdev" test_unregister_lvol_bdev
 
