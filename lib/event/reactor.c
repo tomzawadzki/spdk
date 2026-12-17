@@ -54,6 +54,10 @@ static struct spdk_scheduler_core_info *g_core_infos = NULL;
 static struct spdk_cpuset g_scheduler_isolated_core_mask;
 static pthread_mutex_t g_scheduler_mtx = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t g_next_core = UINT32_MAX;
+/* Reactors that can take a thread without thread interrupt support, protected by
+ * g_scheduler_mtx. A reactor leaves it before it starts to switch to interrupt
+ * mode and comes back after it is polling again. */
+static struct spdk_cpuset g_polling_cpuset;
 
 TAILQ_HEAD(, spdk_governor) g_governor_list
 	= TAILQ_HEAD_INITIALIZER(g_governor_list);
@@ -326,8 +330,12 @@ spdk_reactors_init(size_t msg_mempool_size)
 		return rc;
 	}
 
+	spdk_cpuset_zero(&g_polling_cpuset);
 	SPDK_ENV_FOREACH_CORE(i) {
 		reactor_construct(&g_reactors[i], i);
+		if (!g_reactors[i].in_interrupt) {
+			spdk_cpuset_set_cpu(&g_polling_cpuset, i, true);
+		}
 	}
 
 	current_core = spdk_env_get_current_core();
@@ -403,6 +411,11 @@ _reactor_set_notify_cpuset_cpl(void *arg1, void *arg2)
 	struct spdk_reactor *target = arg1;
 
 	if (target->new_in_interrupt == false) {
+		if (!spdk_interrupt_mode_is_enabled()) {
+			pthread_mutex_lock(&g_scheduler_mtx);
+			spdk_cpuset_set_cpu(&g_polling_cpuset, target->lcore, true);
+			pthread_mutex_unlock(&g_scheduler_mtx);
+		}
 		target->set_interrupt_mode_in_progress = false;
 		_event_call(spdk_scheduler_get_scheduling_lcore(), target->set_interrupt_mode_cb_fn,
 			    target->set_interrupt_mode_cb_arg, NULL);
@@ -506,6 +519,21 @@ spdk_reactor_set_interrupt_mode(uint32_t lcore, bool new_in_interrupt,
 		SPDK_NOTICELOG("Reactor(%u) is already in progress to set interrupt mode\n", lcore);
 		return -EBUSY;
 	}
+
+	if (new_in_interrupt && !spdk_interrupt_mode_is_enabled()) {
+		/* Threads can't run on a reactor in interrupt mode without thread
+		 * interrupt support. Stop placing threads here before notifying other
+		 * reactors, unless a thread was already scheduled here. Keep the
+		 * scheduling reactor polling so it can start the next period. */
+		pthread_mutex_lock(&g_scheduler_mtx);
+		if (target->thread_count != 0 || target == g_scheduling_reactor) {
+			pthread_mutex_unlock(&g_scheduler_mtx);
+			return -EBUSY;
+		}
+		spdk_cpuset_set_cpu(&g_polling_cpuset, lcore, false);
+		pthread_mutex_unlock(&g_scheduler_mtx);
+	}
+
 	target->set_interrupt_mode_in_progress = true;
 
 	target->new_in_interrupt = new_in_interrupt;
@@ -787,6 +815,8 @@ _reactors_scheduler_update_core_mode(void *ctx1, void *ctx2)
 				g_scheduler_core_number = spdk_env_get_next_core(i);
 				return;
 			}
+			/* The reactor stays in its current mode */
+			g_core_infos[i].interrupt_mode = reactor->in_interrupt;
 		}
 	}
 	_reactors_scheduler_fini();
@@ -1228,35 +1258,21 @@ _schedule_thread(void *arg1, void *arg2)
 }
 
 static uint32_t
-reactor_select_core(struct spdk_thread *thread, uint32_t core, uint32_t current_lcore)
+reactor_select_core(struct spdk_thread *thread, uint32_t core)
 {
 	struct spdk_cpuset *cpumask;
 	uint32_t i;
-	struct spdk_reactor *local_reactor = NULL;
-	struct spdk_cpuset polling_cpumask;
 	struct spdk_cpuset valid_cpumask;
 
 	cpumask = spdk_thread_get_cpumask(thread);
 
-	if (current_lcore != SPDK_ENV_LCORE_ID_ANY) {
-		local_reactor = spdk_reactor_get(current_lcore);
-		assert(local_reactor);
-	}
-
-	/* When interrupt ability of spdk_thread is not enabled and the current
-	 * reactor runs on DPDK thread, skip reactors which are in interrupt mode.
+	/* When interrupt ability of spdk_thread is not enabled, skip reactors
+	 * which are in interrupt mode or switching to it.
 	 */
-	if (!spdk_interrupt_mode_is_enabled() && local_reactor != NULL) {
-		/* Get the cpumask of all reactors in polling */
-		spdk_cpuset_zero(&polling_cpumask);
-		SPDK_ENV_FOREACH_CORE(i) {
-			spdk_cpuset_set_cpu(&polling_cpumask, i, true);
-		}
-		spdk_cpuset_xor(&polling_cpumask, &local_reactor->notify_cpuset);
-
+	if (!spdk_interrupt_mode_is_enabled()) {
 		if (core == SPDK_ENV_LCORE_ID_ANY) {
 			/* Get the cpumask of all valid reactors which are suggested and also in polling */
-			spdk_cpuset_copy(&valid_cpumask, &polling_cpumask);
+			spdk_cpuset_copy(&valid_cpumask, &g_polling_cpuset);
 			spdk_cpuset_and(&valid_cpumask, spdk_thread_get_cpumask(thread));
 
 			/* If there are any valid reactors, spdk_thread should be scheduled
@@ -1267,14 +1283,14 @@ reactor_select_core(struct spdk_thread *thread, uint32_t core, uint32_t current_
 			if (spdk_cpuset_count(&valid_cpumask) != 0) {
 				cpumask = &valid_cpumask;
 			} else {
-				cpumask = &polling_cpumask;
+				cpumask = &g_polling_cpuset;
 			}
-		} else if (!spdk_cpuset_get_cpu(&polling_cpumask, core)) {
+		} else if (!spdk_cpuset_get_cpu(&g_polling_cpuset, core)) {
 			/* If specified reactor is not in polling, spdk_thread should be scheduled
 			 * into one of the polling reactors.
 			 */
 			core = SPDK_ENV_LCORE_ID_ANY;
-			cpumask = &polling_cpumask;
+			cpumask = &g_polling_cpuset;
 		}
 	}
 
@@ -1312,7 +1328,7 @@ _reactor_schedule_thread(struct spdk_thread *thread)
 	lw_thread->initial_lcore = initial_core;
 
 	pthread_mutex_lock(&g_scheduler_mtx);
-	core = reactor_select_core(thread, core, current_lcore);
+	core = reactor_select_core(thread, core);
 
 	reactor = spdk_reactor_get(core);
 	evt = spdk_event_allocate(core, _schedule_thread, lw_thread, reactor);

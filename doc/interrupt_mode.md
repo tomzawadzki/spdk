@@ -389,6 +389,12 @@ Switching modes is coordinated through `spdk_reactor_set_interrupt_mode()`:
 
 ### Poll to Interrupt
 
+If interrupt mode was not enabled at startup, the request fails with `-EBUSY`
+when a thread runs on the reactor or was already scheduled to it, or when it is
+the scheduling reactor. The scheduling reactor must poll to start the next
+scheduling period. Once a switch starts, no new threads are scheduled to the
+reactor until it is back in poll mode.
+
 1. `spdk_for_each_reactor()` sets the notification bit in every reactor's
    `notify_cpuset` so they'll write to `events_fd` when sending events to this
    reactor.
@@ -411,7 +417,8 @@ Switching modes is coordinated through `spdk_reactor_set_interrupt_mode()`:
       `spdk_thread_set_interrupt_mode(false)`: timerfds are disarmed, eventfds
       cleared, pollers reinserted into the active/timed lists.
 2. `spdk_for_each_reactor()` clears the `notify_cpuset` bits so other reactors
-   stop writing to `events_fd`.
+   stop writing to `events_fd`. If interrupt mode was not enabled at startup,
+   new threads can be scheduled to the reactor again.
 
 ---
 
@@ -429,18 +436,22 @@ scheduler or RPC switches them back to poll mode.
 
 ## Dynamic Mode Switching
 
-Reactors can switch between poll and interrupt mode at runtime, but this requires
-interrupt mode to have been enabled at startup — without it, the fd_group
-infrastructure is not initialized.
+Reactors can switch between poll and interrupt mode at runtime. On Linux each
+reactor has its fd_group, `events_fd` and `resched_fd` even if interrupt mode was
+not enabled at startup, so an empty reactor can wait for events. Threads and their
+pollers get fds only if interrupt mode was enabled at startup, so only then can
+threads run on a reactor in interrupt mode.
 
 ### Scheduler-Driven Switching
 
 The **dynamic scheduler** (`scheduler_dynamic`) is currently the only scheduler that
 switches modes. During its `balance()` callback it examines each core:
 
-- Cores with **no threads** (both the scheduler's tracked count and the reactor's
-  actual thread list are empty) are switched to interrupt mode and their CPU
-  frequency is lowered via the governor.
+- Cores with **no threads** (no threads when the metrics were gathered and none
+  moved to them by the scheduler) are switched to interrupt mode and their CPU
+  frequency is lowered via the governor. Without thread interrupt support, a
+  reactor returns `-EBUSY` if a thread was scheduled to it in the meantime or if
+  it is the scheduling reactor.
 - Cores with **threads** remain in poll mode. Non-main cores with threads have their
   CPU frequency raised; the main core's frequency is adjusted separately.
 
@@ -489,10 +500,10 @@ poll group creation or initialization typically fails with `-ENOTSUP`.
   eventfd that's always readable effectively still polls — it fires on every
   `epoll_wait` return. Truly efficient interrupt mode requires subsystems to provide
   real fds (like NVMe completion eventfds) via `spdk_poller_register_interrupt`.
-- **Interrupt mode must be enabled at startup**: dynamic switching at runtime depends
-  on the fd_group infrastructure being initialized. Calling
-  `spdk_reactor_set_interrupt_mode()` without prior `spdk_interrupt_mode_enable()` has
-  no effect — fd_groups are not nested and pollers do not wake reactors correctly.
+- **Threads in interrupt mode need it enabled at startup**: only then do threads
+  and pollers get fds. Without `spdk_interrupt_mode_enable()`,
+  `spdk_reactor_set_interrupt_mode()` switches only a reactor without threads, and
+  no threads are scheduled to it until it is back in poll mode.
 
 ---
 

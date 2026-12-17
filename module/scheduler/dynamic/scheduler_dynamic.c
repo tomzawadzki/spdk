@@ -10,7 +10,6 @@
 #include "spdk/env.h"
 
 #include "spdk/thread.h"
-#include "spdk_internal/event.h"
 #include "spdk/scheduler.h"
 #include "spdk_internal/usdt.h"
 
@@ -324,7 +323,6 @@ _balance_active(struct spdk_scheduler_thread_info *thread_info)
 static void
 balance(struct spdk_scheduler_core_info *cores_info, uint32_t cores_count)
 {
-	struct spdk_reactor *reactor;
 	struct spdk_governor *governor;
 	struct spdk_scheduler_core_info *core;
 	struct core_stats *main_core;
@@ -352,12 +350,11 @@ balance(struct spdk_scheduler_core_info *cores_info, uint32_t cores_count)
 	/* Switch unused cores to interrupt mode and switch cores to polled mode
 	 * if they will be used after rebalancing */
 	SPDK_ENV_FOREACH_CORE(i) {
-		reactor = spdk_reactor_get(i);
-		assert(reactor != NULL);
-
 		core = &cores_info[i];
-		/* We can switch mode only if reactor already does not have any threads */
-		if (g_cores[i].thread_count == 0 && TAILQ_EMPTY(&reactor->threads)) {
+		/* Mode changes are applied before threads are moved, so a core can
+		 * switch to interrupt mode only if it had no threads and none are moved
+		 * to it. */
+		if (g_cores[i].thread_count == 0 && core->threads_count == 0) {
 			core->interrupt_mode = true;
 			prepare_to_sleep(i);
 		} else if (g_cores[i].thread_count != 0) {

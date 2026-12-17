@@ -109,15 +109,23 @@ void spdk_for_each_reactor(spdk_event_fn fn, void *arg1, void *arg2, spdk_event_
 /**
  * Set reactor into interrupt mode or back to poll mode.
  *
- * Currently, this function is only permitted within spdk application thread.
- * Also it requires the corresponding reactor does not have any spdk_thread.
+ * This function is only permitted on the scheduling reactor.
+ *
+ * Unless interrupt mode was enabled with spdk_interrupt_mode_enable(), threads
+ * can't run on a reactor in interrupt mode. Then switching to interrupt mode
+ * fails with -EBUSY if any spdk_thread runs on the reactor or was already
+ * scheduled to it, or if it is the scheduling reactor. The scheduling reactor
+ * must poll to start the next scheduling period. Once the switch starts, no
+ * new threads are scheduled to the reactor until it is back in poll mode.
  *
  * \param lcore CPU core index of specified reactor.
  * \param new_in_interrupt Set interrupt mode for true, or poll mode for false.
- * \param cb_fn This will be called on spdk application thread after setting interrupt mode.
+ * \param cb_fn This will be called on the scheduling reactor after setting interrupt mode.
+ * It may be called before this function returns.
  * \param cb_arg Argument will be passed to cb_fn when called.
  *
- * \return 0 on success, negative errno on failure.
+ * \return 0 on success, then cb_fn is called unless the application is shutting
+ * down. Negative errno on failure, then cb_fn is not called.
  */
 int spdk_reactor_set_interrupt_mode(uint32_t lcore, bool new_in_interrupt,
 				    spdk_reactor_set_interrupt_mode_cb cb_fn, void *cb_arg);

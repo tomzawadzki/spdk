@@ -26,9 +26,10 @@ Reactors by default run in a mode that constantly polls for new actions for the
 most efficient processing. Schedulers can switch a reactor into a mode that
 instead waits for an event on a file descriptor. On Linux, this is implemented
 using epoll. This results in reduced CPU usage but may be less responsive when
-events occur. A reactor cannot enter this mode if any `spdk_threads` are
-currently scheduled to it. This limitation is expected to be lifted in the
-future, allowing `spdk_threads` to enter interrupt mode.
+events occur. Unless the application was started in interrupt mode, a reactor
+cannot enter this mode if any `spdk_threads` run on it or were already
+scheduled to it. New `spdk_threads` are then scheduled to other reactors until
+the reactor is back in poll mode.
 
 ### Set frequency of CPU core
 
