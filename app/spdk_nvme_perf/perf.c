@@ -314,6 +314,9 @@ struct ns_fn_table {
 
 	int64_t	(*check_io)(struct ns_worker_ctx *ns_ctx);
 
+	/* work_fn() calls this instead of check_io once the worker stops submitting I/O. */
+	int64_t	(*drain_io)(struct ns_worker_ctx *ns_ctx);
+
 	void	(*verify_io)(struct perf_task *task, struct ns_entry *entry);
 
 	int	(*init_ns_worker_ctx)(struct ns_worker_ctx *ns_ctx);
@@ -731,6 +734,7 @@ static const struct ns_fn_table uring_fn_table = {
 	.setup_payload          = uring_setup_payload,
 	.submit_io              = uring_submit_io,
 	.check_io               = uring_check_io,
+	.drain_io               = uring_check_io,
 	.verify_io              = uring_verify_io,
 	.init_ns_worker_ctx     = uring_init_ns_worker_ctx,
 	.cleanup_ns_worker_ctx  = uring_cleanup_ns_worker_ctx,
@@ -866,6 +870,7 @@ static const struct ns_fn_table aio_fn_table = {
 	.setup_payload		= aio_setup_payload,
 	.submit_io		= aio_submit_io,
 	.check_io		= aio_check_io,
+	.drain_io		= aio_check_io,
 	.verify_io		= aio_verify_io,
 	.init_ns_worker_ctx	= aio_init_ns_worker_ctx,
 	.cleanup_ns_worker_ctx	= aio_cleanup_ns_worker_ctx,
@@ -1195,6 +1200,17 @@ perf_disconnect_cb(struct spdk_nvme_qpair *qpair, void *ctx)
 	ns_ctx->status = 1;
 }
 
+static void
+nvme_free_ns_worker_qpairs(struct ns_worker_ctx *ns_ctx)
+{
+	int i;
+
+	for (i = 0; i < ns_ctx->u.nvme.num_all_qpairs; i++) {
+		spdk_nvme_ctrlr_free_io_qpair(ns_ctx->u.nvme.qpair[i]);
+		ns_ctx->u.nvme.qpair[i] = NULL;
+	}
+}
+
 static int64_t
 nvme_check_io(struct ns_worker_ctx *ns_ctx)
 {
@@ -1212,6 +1228,22 @@ nvme_check_io(struct ns_worker_ctx *ns_ctx)
 		return -1;
 	}
 	return rc;
+}
+
+static int64_t
+nvme_drain_io(struct ns_worker_ctx *ns_ctx)
+{
+	/* The driver may hold a failed controller's I/O until the application resets
+	 * the controller, which perf never does. Freeing the qpairs aborts that I/O,
+	 * so draining can finish.
+	 */
+	if (spdk_nvme_ctrlr_is_failed(ns_ctx->entry->u.nvme.ctrlr)) {
+		nvme_free_ns_worker_qpairs(ns_ctx);
+		ns_ctx->status = 1;
+		return 0;
+	}
+
+	return nvme_check_io(ns_ctx);
 }
 
 static void
@@ -1347,12 +1379,7 @@ poll_group_failed:
 static void
 nvme_cleanup_ns_worker_ctx(struct ns_worker_ctx *ns_ctx)
 {
-	int i;
-
-	for (i = 0; i < ns_ctx->u.nvme.num_all_qpairs; i++) {
-		spdk_nvme_ctrlr_free_io_qpair(ns_ctx->u.nvme.qpair[i]);
-	}
-
+	nvme_free_ns_worker_qpairs(ns_ctx);
 	spdk_nvme_poll_group_destroy(ns_ctx->u.nvme.group);
 	free(ns_ctx->u.nvme.qpair);
 }
@@ -1460,6 +1487,7 @@ static const struct ns_fn_table nvme_fn_table = {
 	.setup_payload		= nvme_setup_payload,
 	.submit_io		= nvme_submit_io,
 	.check_io		= nvme_check_io,
+	.drain_io		= nvme_drain_io,
 	.verify_io		= nvme_verify_io,
 	.init_ns_worker_ctx	= nvme_init_ns_worker_ctx,
 	.cleanup_ns_worker_ctx	= nvme_cleanup_ns_worker_ctx,
@@ -2191,7 +2219,7 @@ work_fn(void *arg)
 			}
 
 			if (ns_ctx->current_queue_depth > 0) {
-				ns_ctx->entry->fn_table->check_io(ns_ctx);
+				ns_ctx->entry->fn_table->drain_io(ns_ctx);
 				if (worker->thread) {
 					spdk_thread_poll(worker->thread, 0, 0);
 				}
