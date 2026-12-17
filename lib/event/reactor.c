@@ -903,7 +903,7 @@ _reactors_scheduler_gather_metrics(void *arg1, void *arg2)
 		TAILQ_FOREACH(lw_thread, &reactor->threads, link) {
 			_init_thread_stats(reactor, lw_thread);
 
-			core_info->thread_infos[i].lcore = lw_thread->lcore;
+			core_info->thread_infos[i].lcore = reactor->lcore;
 			thread = spdk_thread_get_from_ctx(lw_thread);
 			assert(thread != NULL);
 			core_info->thread_infos[i].thread_id = spdk_thread_get_id(thread);
