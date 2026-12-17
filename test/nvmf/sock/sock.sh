@@ -51,9 +51,23 @@ waitfortcp() {
 	return 1
 }
 
-openssl_client() {
-	"$OPENSSL_APP" s_client "$@" -tls1_3 -psk_identity psk.spdk.io -psk 1234567890ABCDEF \
-		-connect "$NVMF_FIRST_TARGET_IP:$NVMF_PORT"
+openssl_echo() {
+	local message="**MESSAGE:This is a test message from the openssl client using TLS 1.3**"
+	local pid input reply
+
+	# Keep stdin open until the server has processed the handshake and echoed the message.
+	coproc TLS {
+		exec timeout 20 "$OPENSSL_APP" s_client -quiet -no_ign_eof -msg -msgfile /dev/stderr \
+			-tls1_3 -psk_identity psk.spdk.io -psk 1234567890ABCDEF \
+			-connect "$NVMF_FIRST_TARGET_IP:$NVMF_PORT"
+	}
+	pid=$TLS_PID
+	input=${TLS[1]}
+	printf '%s\n' "$message" >&"$input"
+	IFS= read -r reply <&"${TLS[0]}" || reply=
+	exec {input}>&-
+	wait "$pid" || return 1
+	[[ $reply == "$message" ]]
 }
 
 nvmftestinit
@@ -152,19 +166,9 @@ fi
 # message="**MESSAGE:This is a test message from the hello_sock client with KTLS enabled**"
 # echo "$message" | $HELLO_SOCK_APP -H $NVMF_FIRST_TARGET_IP -P $NVMF_PORT $PSK -K
 
-# send message using openssl client using TLS 1.3
-message="**MESSAGE:This is a test message from the openssl client using TLS 1.3**"
-response=$( (
-	echo -ne "$message"
-	sleep 2
-) | openssl_client -debug -state -tlsextdebug)
-if ! echo "$response" | grep -q "$message"; then
-	exit 1
-fi
-
-# TLS session tickets are disabled by default, so no NewSessionTicket follows the handshake
-response=$(sleep 2 | openssl_client -msg 2>&1)
-if [[ $response != *"Finished"* || $response == *"NewSessionTicket"* ]]; then
+# TLS session tickets are disabled by default.
+if ! response=$(openssl_echo 2>&1) || [[ $response != *"Finished"* || $response == *"NewSessionTicket"* ]]; then
+	printf '%s\n' "$response" >&2
 	exit 1
 fi
 
@@ -190,8 +194,8 @@ $rootdir/scripts/rpc.py -s $hello_sock_rpc sock_impl_set_options -i ssl --no-dis
 $rootdir/scripts/rpc.py -s $hello_sock_rpc framework_start_init
 waitfortcp $server_pid $NVMF_FIRST_TARGET_IP:$NVMF_PORT
 
-response=$(sleep 2 | openssl_client -msg 2>&1)
-if [[ $response != *"NewSessionTicket"* ]]; then
+if ! response=$(openssl_echo 2>&1) || [[ $response != *"NewSessionTicket"* ]]; then
+	printf '%s\n' "$response" >&2
 	exit 1
 fi
 
