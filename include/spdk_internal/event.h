@@ -42,8 +42,10 @@ struct spdk_lw_thread;
 typedef void (*spdk_reactor_set_interrupt_mode_cb)(void *cb_arg1, void *cb_arg2);
 
 struct spdk_reactor {
-	/* Lightweight threads running on this reactor */
+	/* Lightweight threads running on this reactor, accessed only by this reactor */
 	TAILQ_HEAD(, spdk_lw_thread)			threads;
+	/* Threads on the list plus threads scheduled to this reactor, but not yet
+	 * added to the list. Protected by the scheduler mutex in reactor.c. */
 	uint32_t					thread_count;
 
 	/* Logical core number for this reactor. */

@@ -833,6 +833,7 @@ _reactors_scheduler_gather_metrics(void *arg1, void *arg2)
 	struct spdk_thread *thread;
 	struct spdk_reactor *reactor;
 	uint32_t next_core;
+	uint32_t thread_count;
 	uint32_t i = 0;
 
 	reactor = spdk_reactor_get(spdk_env_get_current_core());
@@ -853,8 +854,14 @@ _reactors_scheduler_gather_metrics(void *arg1, void *arg2)
 			  core_info->current_busy_tsc,
 			  core_info->current_idle_tsc);
 
-	if (reactor->thread_count > 0) {
-		core_info->thread_infos = calloc(reactor->thread_count, sizeof(*core_info->thread_infos));
+	/* Only this reactor adds threads to its list, but the count also includes
+	 * threads that were scheduled here and are not on the list yet. */
+	pthread_mutex_lock(&g_scheduler_mtx);
+	thread_count = reactor->thread_count;
+	pthread_mutex_unlock(&g_scheduler_mtx);
+
+	if (!TAILQ_EMPTY(&reactor->threads)) {
+		core_info->thread_infos = calloc(thread_count, sizeof(*core_info->thread_infos));
 		if (core_info->thread_infos == NULL) {
 			SPDK_ERRLOG("Failed to allocate memory when gathering metrics on %u\n", reactor->lcore);
 
@@ -873,7 +880,7 @@ _reactors_scheduler_gather_metrics(void *arg1, void *arg2)
 			core_info->thread_infos[i].total_stats = lw_thread->total_stats;
 			core_info->thread_infos[i].current_stats = lw_thread->current_stats;
 			core_info->threads_count++;
-			assert(core_info->threads_count <= reactor->thread_count);
+			assert(core_info->threads_count <= thread_count);
 
 			spdk_trace_record(TRACE_SCHEDULER_THREAD_STATS, spdk_thread_get_trace_id(thread), 0, 0,
 					  lw_thread->current_stats.busy_tsc,
@@ -908,8 +915,10 @@ _reactor_remove_lw_thread(struct spdk_reactor *reactor, struct spdk_lw_thread *l
 	struct spdk_fd_group	*grp;
 
 	TAILQ_REMOVE(&reactor->threads, lw_thread, link);
+	pthread_mutex_lock(&g_scheduler_mtx);
 	assert(reactor->thread_count > 0);
 	reactor->thread_count--;
+	pthread_mutex_unlock(&g_scheduler_mtx);
 
 	/* Operate thread intr if running with full interrupt ability */
 	if (spdk_interrupt_mode_is_enabled()) {
@@ -1180,13 +1189,10 @@ static void
 _schedule_thread(void *arg1, void *arg2)
 {
 	struct spdk_lw_thread *lw_thread = arg1;
+	struct spdk_reactor *reactor = arg2;
 	struct spdk_thread *thread;
-	struct spdk_reactor *reactor;
-	uint32_t current_core;
 	struct spdk_fd_group *grp;
 
-	current_core = spdk_env_get_current_core();
-	reactor = spdk_reactor_get(current_core);
 	assert(reactor != NULL);
 
 	/* Update total_stats to reflect state of thread
@@ -1197,12 +1203,12 @@ _schedule_thread(void *arg1, void *arg2)
 	spdk_set_thread(NULL);
 
 	if (lw_thread->initial_lcore == SPDK_ENV_LCORE_ID_ANY) {
-		lw_thread->initial_lcore = current_core;
+		lw_thread->initial_lcore = reactor->lcore;
 	}
-	lw_thread->lcore = current_core;
+	lw_thread->lcore = reactor->lcore;
 
+	/* thread_count was already incremented when this reactor was selected. */
 	TAILQ_INSERT_TAIL(&reactor->threads, lw_thread, link);
-	reactor->thread_count++;
 
 	/* Operate thread intr if running with full interrupt ability */
 	if (spdk_interrupt_mode_is_enabled()) {
@@ -1294,6 +1300,7 @@ _reactor_schedule_thread(struct spdk_thread *thread)
 {
 	uint32_t core, initial_core;
 	struct spdk_lw_thread *lw_thread;
+	struct spdk_reactor *reactor;
 	struct spdk_event *evt = NULL;
 	uint32_t current_lcore = spdk_env_get_current_core();
 
@@ -1307,7 +1314,11 @@ _reactor_schedule_thread(struct spdk_thread *thread)
 	pthread_mutex_lock(&g_scheduler_mtx);
 	core = reactor_select_core(thread, core, current_lcore);
 
-	evt = spdk_event_allocate(core, _schedule_thread, lw_thread, NULL);
+	reactor = spdk_reactor_get(core);
+	evt = spdk_event_allocate(core, _schedule_thread, lw_thread, reactor);
+	if (evt != NULL) {
+		reactor->thread_count++;
+	}
 
 	if (current_lcore != core) {
 		spdk_trace_record(TRACE_SCHEDULER_MOVE_THREAD, spdk_thread_get_trace_id(thread), 0, 0,
