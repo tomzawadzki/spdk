@@ -100,6 +100,27 @@ function test_hotremove_lvol_store_base_with_lvols() {
 	check_leftover_devices
 }
 
+# remove the base bdev while an lvs is being created on it
+function test_hotremove_lvol_store_base_during_create() {
+	local create_pid
+
+	malloc_name=$(rpc_cmd bdev_malloc_create $MALLOC_SIZE_MB $MALLOC_BS)
+	# slow down writes, so that the lvs creation is still in progress when delay0 is removed
+	rpc_cmd bdev_delay_create -b "$malloc_name" -d delay0 -r 0 -t 0 -w 500000 -n 500000
+
+	"$rootdir/scripts/rpc.py" bdev_lvol_create_lvstore delay0 lvs_test &
+	create_pid=$!
+	waitforcondition '(($(rpc_cmd bdev_get_iostat --names "$malloc_name" | jq ".bdevs | first | .num_write_ops") > 0))'
+
+	rpc_cmd bdev_delay_delete delay0
+	NOT wait $create_pid
+	[[ "$(rpc_cmd bdev_lvol_get_lvstores | jq length)" == 0 ]]
+
+	# clean up
+	rpc_cmd bdev_malloc_delete "$malloc_name"
+	check_leftover_devices
+}
+
 function test_bdev_lvol_delete_lvstore_with_clones() {
 	local snapshot_name1=snapshot1 snapshot_uuid1
 	local snapshot_name2=snapshot2 snapshot_uuid2
@@ -212,6 +233,7 @@ run_test "test_hotremove_lvol_store" test_hotremove_lvol_store
 run_test "test_hotremove_lvol_store_multiple_lvols" test_hotremove_lvol_store_multiple_lvols
 run_test "test_hotremove_lvol_store_base" test_hotremove_lvol_store_base
 run_test "test_hotremove_lvol_store_base_with_lvols" test_hotremove_lvol_store_base_with_lvols
+run_test "test_hotremove_lvol_store_base_during_create" test_hotremove_lvol_store_base_during_create
 run_test "test_bdev_lvol_delete_lvstore_with_clones" test_bdev_lvol_delete_lvstore_with_clones
 run_test "test_unregister_lvol_bdev" test_unregister_lvol_bdev
 

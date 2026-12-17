@@ -20,6 +20,13 @@ struct vbdev_lvol_io {
 static TAILQ_HEAD(, lvol_store_bdev) g_spdk_lvol_pairs = TAILQ_HEAD_INITIALIZER(
 			g_spdk_lvol_pairs);
 
+struct vbdev_lvs_create_req {
+	spdk_lvs_op_with_handle_complete	cb_fn;
+	void					*cb_arg;
+	struct spdk_bs_dev			*bs_dev;
+	struct lvol_store_bdev			*lvs_bdev;
+};
+
 static int vbdev_lvs_init(void);
 static void vbdev_lvs_fini_start(void);
 static int vbdev_lvs_get_ctx_size(void);
@@ -157,8 +164,16 @@ static void
 vbdev_lvs_base_bdev_event_cb(enum spdk_bdev_event_type type, struct spdk_bdev *bdev,
 			     void *event_ctx)
 {
+	struct lvol_store_bdev *lvs_bdev;
+
 	switch (type) {
 	case SPDK_BDEV_EVENT_REMOVE:
+		/* Lvol stores still being created are unloaded by _vbdev_lvs_create_cb(). */
+		TAILQ_FOREACH(lvs_bdev, &g_spdk_lvol_pairs, lvol_stores) {
+			if (lvs_bdev->lvs == NULL && lvs_bdev->bdev == bdev) {
+				lvs_bdev->removal_in_progress = true;
+			}
+		}
 		vbdev_lvs_hotremove_cb(bdev);
 		break;
 	default:
@@ -168,17 +183,43 @@ vbdev_lvs_base_bdev_event_cb(enum spdk_bdev_event_type type, struct spdk_bdev *b
 }
 
 static void
+_vbdev_lvs_create_unload_cb(void *cb_arg, int lvserrno)
+{
+	struct vbdev_lvs_create_req *req = cb_arg;
+
+	if (lvserrno != 0) {
+		SPDK_ERRLOG("Cannot unload lvol store: %s\n", spdk_strerror(-lvserrno));
+	}
+
+	free(req->lvs_bdev);
+	req->cb_fn(req->cb_arg, NULL, -ENODEV);
+	free(req);
+}
+
+static void
 _vbdev_lvs_create_cb(void *cb_arg, struct spdk_lvol_store *lvs, int lvserrno)
 {
-	struct spdk_lvs_with_handle_req *req = cb_arg;
-	struct lvol_store_bdev *lvs_bdev;
-	struct spdk_bdev *bdev = req->base_bdev;
+	struct vbdev_lvs_create_req *req = cb_arg;
+	struct lvol_store_bdev *lvs_bdev = req->lvs_bdev;
 	struct spdk_bs_dev *bs_dev = req->bs_dev;
+
+	TAILQ_REMOVE(&g_spdk_lvol_pairs, lvs_bdev, lvol_stores);
 
 	if (lvserrno != 0) {
 		assert(lvs == NULL);
 		SPDK_ERRLOG("Cannot create lvol store bdev\n");
 		goto end;
+	}
+
+	if (lvs_bdev->removal_in_progress) {
+		SPDK_ERRLOG("Base bdev %s removed during lvol store creation\n",
+			    spdk_bdev_get_name(lvs_bdev->bdev));
+		lvserrno = spdk_lvs_unload(lvs, _vbdev_lvs_create_unload_cb, req);
+		if (lvserrno == -ENOMEM) {
+			/* spdk_lvs_unload() calls the callback on any other error. */
+			_vbdev_lvs_create_unload_cb(req, lvserrno);
+		}
+		return;
 	}
 
 	lvserrno = spdk_bs_bdev_claim(bs_dev, &g_lvol_if);
@@ -190,19 +231,14 @@ _vbdev_lvs_create_cb(void *cb_arg, struct spdk_lvol_store *lvs, int lvserrno)
 
 	assert(lvs != NULL);
 
-	lvs_bdev = calloc(1, sizeof(*lvs_bdev));
-	if (!lvs_bdev) {
-		lvserrno = -ENOMEM;
-		goto end;
-	}
 	lvs_bdev->lvs = lvs;
-	lvs_bdev->bdev = bdev;
-	lvs_bdev->req = NULL;
-
 	TAILQ_INSERT_TAIL(&g_spdk_lvol_pairs, lvs_bdev, lvol_stores);
 	SPDK_INFOLOG(vbdev_lvol, "Lvol store bdev inserted\n");
 
 end:
+	if (lvserrno != 0) {
+		free(lvs_bdev);
+	}
 	req->cb_fn(req->cb_arg, lvs, lvserrno);
 	free(req);
 
@@ -215,7 +251,8 @@ vbdev_lvs_create_ext(const char *base_bdev_name, const char *name, uint32_t clus
 		     uint32_t md_page_size, spdk_lvs_op_with_handle_complete cb_fn, void *cb_arg)
 {
 	struct spdk_bs_dev *bs_dev;
-	struct spdk_lvs_with_handle_req *lvs_req;
+	struct vbdev_lvs_create_req *lvs_req;
+	struct lvol_store_bdev *lvs_bdev;
 	struct spdk_lvs_opts opts;
 	int rc;
 	int len;
@@ -269,10 +306,18 @@ vbdev_lvs_create_ext(const char *base_bdev_name, const char *name, uint32_t clus
 		return -ENOMEM;
 	}
 
+	lvs_bdev = calloc(1, sizeof(*lvs_bdev));
+	if (!lvs_bdev) {
+		SPDK_ERRLOG("Cannot alloc memory for lvol store bdev\n");
+		free(lvs_req);
+		return -ENOMEM;
+	}
+
 	rc = spdk_bdev_create_bs_dev_ext(base_bdev_name, vbdev_lvs_base_bdev_event_cb,
 					 NULL, &bs_dev);
 	if (rc < 0) {
 		SPDK_ERRLOG("Cannot create blobstore device\n");
+		free(lvs_bdev);
 		free(lvs_req);
 		return rc;
 	}
@@ -282,13 +327,19 @@ vbdev_lvs_create_ext(const char *base_bdev_name, const char *name, uint32_t clus
 	}
 
 	opts.md_page_size = md_page_size;
+	lvs_bdev->bdev = bs_dev->get_base_bdev(bs_dev);
 	lvs_req->bs_dev = bs_dev;
-	lvs_req->base_bdev = bs_dev->get_base_bdev(bs_dev);
+	lvs_req->lvs_bdev = lvs_bdev;
 	lvs_req->cb_fn = cb_fn;
 	lvs_req->cb_arg = cb_arg;
 
+	/* Listed with lvs == NULL while being created, so that a base bdev removal can find it. */
+	TAILQ_INSERT_TAIL(&g_spdk_lvol_pairs, lvs_bdev, lvol_stores);
+
 	rc = spdk_lvs_init(bs_dev, &opts, _vbdev_lvs_create_cb, lvs_req);
 	if (rc < 0) {
+		TAILQ_REMOVE(&g_spdk_lvol_pairs, lvs_bdev, lvol_stores);
+		free(lvs_bdev);
 		free(lvs_req);
 		bs_dev->destroy(bs_dev);
 		return rc;
@@ -498,12 +549,22 @@ vbdev_lvs_destruct(struct spdk_lvol_store *lvs, spdk_lvs_op_complete cb_fn, void
 	_vbdev_lvs_remove(lvs, cb_fn, cb_arg, true);
 }
 
+static struct lvol_store_bdev *
+vbdev_lvol_store_skip_pending(struct lvol_store_bdev *lvs_bdev)
+{
+	while (lvs_bdev != NULL && lvs_bdev->lvs == NULL) {
+		lvs_bdev = TAILQ_NEXT(lvs_bdev, lvol_stores);
+	}
+
+	return lvs_bdev;
+}
+
 struct lvol_store_bdev *
 vbdev_lvol_store_first(void)
 {
 	struct lvol_store_bdev *lvs_bdev;
 
-	lvs_bdev = TAILQ_FIRST(&g_spdk_lvol_pairs);
+	lvs_bdev = vbdev_lvol_store_skip_pending(TAILQ_FIRST(&g_spdk_lvol_pairs));
 	if (lvs_bdev) {
 		SPDK_INFOLOG(vbdev_lvol, "Starting lvolstore iteration at %p\n", lvs_bdev->lvs);
 	}
@@ -521,7 +582,7 @@ vbdev_lvol_store_next(struct lvol_store_bdev *prev)
 		return NULL;
 	}
 
-	lvs_bdev = TAILQ_NEXT(prev, lvol_stores);
+	lvs_bdev = vbdev_lvol_store_skip_pending(TAILQ_NEXT(prev, lvol_stores));
 	if (lvs_bdev) {
 		SPDK_INFOLOG(vbdev_lvol, "Continuing lvolstore iteration at %p\n", lvs_bdev->lvs);
 	}
