@@ -51,6 +51,11 @@ waitfortcp() {
 	return 1
 }
 
+openssl_client() {
+	"$OPENSSL_APP" s_client "$@" -tls1_3 -psk_identity psk.spdk.io -psk 1234567890ABCDEF \
+		-connect "$NVMF_FIRST_TARGET_IP:$NVMF_PORT"
+}
+
 nvmftestinit
 
 HELLO_SOCK_APP="${NVMF_TARGET_NS_CMD[*]} $SPDK_EXAMPLE_DIR/hello_sock ${NO_HUGE[*]}"
@@ -152,14 +157,13 @@ message="**MESSAGE:This is a test message from the openssl client using TLS 1.3*
 response=$( (
 	echo -ne "$message"
 	sleep 2
-) | $OPENSSL_APP s_client -debug -state -tlsextdebug -tls1_3 -psk_identity psk.spdk.io -psk "1234567890ABCDEF" -connect $NVMF_FIRST_TARGET_IP:$NVMF_PORT)
+) | openssl_client -debug -state -tlsextdebug)
 if ! echo "$response" | grep -q "$message"; then
 	exit 1
 fi
 
 # TLS session tickets are disabled by default, so no NewSessionTicket follows the handshake
-response=$(sleep 2 | $OPENSSL_APP s_client -msg -tls1_3 -psk_identity psk.spdk.io -psk "1234567890ABCDEF" \
-	-connect $NVMF_FIRST_TARGET_IP:$NVMF_PORT 2>&1)
+response=$(sleep 2 | openssl_client -msg 2>&1)
 if [[ $response != *"Finished"* || $response == *"NewSessionTicket"* ]]; then
 	exit 1
 fi
@@ -186,8 +190,7 @@ $rootdir/scripts/rpc.py -s $hello_sock_rpc sock_impl_set_options -i ssl --no-dis
 $rootdir/scripts/rpc.py -s $hello_sock_rpc framework_start_init
 waitfortcp $server_pid $NVMF_FIRST_TARGET_IP:$NVMF_PORT
 
-response=$(sleep 2 | $OPENSSL_APP s_client -msg -tls1_3 -psk_identity psk.spdk.io -psk "1234567890ABCDEF" \
-	-connect $NVMF_FIRST_TARGET_IP:$NVMF_PORT 2>&1)
+response=$(sleep 2 | openssl_client -msg 2>&1)
 if [[ $response != *"NewSessionTicket"* ]]; then
 	exit 1
 fi
