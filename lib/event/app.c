@@ -1097,6 +1097,8 @@ spdk_app_start(struct spdk_app_opts *opts_user, spdk_msg_fn start_fn,
 void
 spdk_app_fini(void)
 {
+	/* The signal handler sends a message to the app thread, which spdk_reactors_fini() frees. */
+	g_shutdown_sig_received = true;
 	spdk_trace_cleanup();
 	spdk_reactors_fini();
 	spdk_env_fini();
