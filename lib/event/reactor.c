@@ -52,6 +52,8 @@ static uint64_t g_scheduler_period_in_us;
 static uint32_t g_scheduler_core_number;
 static struct spdk_scheduler_core_info *g_core_infos = NULL;
 static struct spdk_cpuset g_scheduler_isolated_core_mask;
+static pthread_mutex_t g_scheduler_mtx = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t g_next_core = UINT32_MAX;
 
 TAILQ_HEAD(, spdk_governor) g_governor_list
 	= TAILQ_HEAD_INITIALIZER(g_governor_list);
@@ -1174,9 +1176,6 @@ spdk_reactors_stop(void *arg1)
 	spdk_for_each_reactor(nop, NULL, NULL, _reactors_stop);
 }
 
-static pthread_mutex_t g_scheduler_mtx = PTHREAD_MUTEX_INITIALIZER;
-static uint32_t g_next_core = UINT32_MAX;
-
 static void
 _schedule_thread(void *arg1, void *arg2)
 {
@@ -1222,27 +1221,16 @@ _schedule_thread(void *arg1, void *arg2)
 	}
 }
 
-static int
-_reactor_schedule_thread(struct spdk_thread *thread)
+static uint32_t
+reactor_select_core(struct spdk_thread *thread, uint32_t core, uint32_t current_lcore)
 {
-	uint32_t core, initial_core;
-	struct spdk_lw_thread *lw_thread;
-	struct spdk_event *evt = NULL;
 	struct spdk_cpuset *cpumask;
 	uint32_t i;
 	struct spdk_reactor *local_reactor = NULL;
-	uint32_t current_lcore = spdk_env_get_current_core();
 	struct spdk_cpuset polling_cpumask;
 	struct spdk_cpuset valid_cpumask;
 
 	cpumask = spdk_thread_get_cpumask(thread);
-
-	lw_thread = spdk_thread_get_ctx(thread);
-	assert(lw_thread != NULL);
-	core = lw_thread->lcore;
-	initial_core = lw_thread->initial_lcore;
-	memset(lw_thread, 0, sizeof(*lw_thread));
-	lw_thread->initial_lcore = initial_core;
 
 	if (current_lcore != SPDK_ENV_LCORE_ID_ANY) {
 		local_reactor = spdk_reactor_get(current_lcore);
@@ -1284,7 +1272,6 @@ _reactor_schedule_thread(struct spdk_thread *thread)
 		}
 	}
 
-	pthread_mutex_lock(&g_scheduler_mtx);
 	if (core == SPDK_ENV_LCORE_ID_ANY) {
 		for (i = 0; i < spdk_env_get_core_count(); i++) {
 			if (g_next_core >= g_reactor_count) {
@@ -1298,6 +1285,27 @@ _reactor_schedule_thread(struct spdk_thread *thread)
 			}
 		}
 	}
+
+	return core;
+}
+
+static int
+_reactor_schedule_thread(struct spdk_thread *thread)
+{
+	uint32_t core, initial_core;
+	struct spdk_lw_thread *lw_thread;
+	struct spdk_event *evt = NULL;
+	uint32_t current_lcore = spdk_env_get_current_core();
+
+	lw_thread = spdk_thread_get_ctx(thread);
+	assert(lw_thread != NULL);
+	core = lw_thread->lcore;
+	initial_core = lw_thread->initial_lcore;
+	memset(lw_thread, 0, sizeof(*lw_thread));
+	lw_thread->initial_lcore = initial_core;
+
+	pthread_mutex_lock(&g_scheduler_mtx);
+	core = reactor_select_core(thread, core, current_lcore);
 
 	evt = spdk_event_allocate(core, _schedule_thread, lw_thread, NULL);
 
