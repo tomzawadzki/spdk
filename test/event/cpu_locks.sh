@@ -18,8 +18,16 @@ cleanup() {
 	rm -f /var/tmp/spdk_cpu_lock*
 }
 
+# lslocks can print the path of another file with the same inode number.
+# Check the lock on the fd that points to the core 0 lock file.
 locks_exist() {
-	lslocks -p "$1" | grep -q "spdk_cpu_lock"
+	local pid=$1 fd
+
+	for fd in /proc/"$pid"/fd/*; do
+		[[ $fd -ef /var/tmp/spdk_cpu_lock_000 ]] || continue
+		grep -q "^lock:.* POSIX *ADVISORY *WRITE $pid " "/proc/$pid/fdinfo/${fd##*/}" && return 0
+	done
+	return 1
 }
 
 dump_lock_diagnostics() {
@@ -44,7 +52,7 @@ dump_lock_diagnostics() {
 }
 
 # Wait for locks to appear (e.g. after framework_enable_cpumask_locks or app start).
-# Retries to avoid race with lslocks/proc visibility (see issue #2920).
+# Retry while waiting for the lock to become visible (see issue #2920).
 wait_for_locks() {
 	local pid=$1
 	local max_retries=10
