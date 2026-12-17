@@ -30,6 +30,7 @@ fio_config() {
 		cat <<- FIO
 			verify_dump=1
 			verify_backlog=512
+			serialize_overlap=1
 			verify_state_save=0
 			do_verify=$verify
 			verify=crc32c-intel
