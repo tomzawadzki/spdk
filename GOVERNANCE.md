@@ -6,6 +6,7 @@ The SPDK core maintainer team is responsible for the day-to-day technical
 oversight for the SPDK project. The current list of SPDK core maintainers
 includes:
 
+* Boris Glimcher
 * Jim Harris
 * Jacek Kalwas
 * Mateusz Kozłowski
@@ -45,6 +46,7 @@ The participating organizations include:
 * HPE
 * Nutanix
 * NVIDIA
+* Oracle
 * Samsung
 * Solidigm
 * Starwind
