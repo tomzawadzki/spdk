@@ -17,6 +17,25 @@ body, table, div, p, dl, .title {
     line-height: inherit;
 }
 
+/* Keep lines short enough to read, about 95 characters. Tables, code and
+   figures use the full width. */
+#doc-content .contents :is(p, ul, ol, dl.section, blockquote) {
+    max-width: 48rem;
+}
+
+/* Clearly smaller than the page title. */
+#doc-content .contents h1 {
+    font-size: 1.5rem;
+}
+
+#doc-content .contents h2:not(.memtitle) {
+    font-size: 1.25rem;
+}
+
+#doc-content .contents h3 {
+    font-size: 1.1rem;
+}
+
 /* Center the page in a column as wide as the website's, under a title bar
    like the website's page titles. */
 #doc-content {
@@ -46,7 +65,7 @@ div.headertitle {
 
 .title {
     color: #1a1a1a;
-    font-size: 2.5rem;
+    font-size: 2rem;
     font-weight: 700;
     line-height: 1.15;
     margin: 4px 0;
@@ -132,7 +151,7 @@ ul.page-outline li {
     }
 
     #doc-content .title {
-        font-size: 2rem;
+        font-size: 1.5rem;
     }
 
     #doc-content span.tt,
