@@ -4,7 +4,7 @@ filters:
 commentBody: |
   Thanks for your contribution!  Unfortunately, we don't use GitHub pull
   requests to manage code contributions to this repository.  Instead, please
-  see https://spdk.io/development which provides instructions on how to
-  submit patches to the SPDK Gerrit instance.
+  see https://github.com/spdk/spdk/blob/master/CONTRIBUTING.md which provides
+  instructions on how to submit patches to the SPDK Gerrit instance.
 
 addLabel: false

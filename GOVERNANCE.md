@@ -17,8 +17,8 @@ includes:
 * Tomek Zawadzki
 
 The bulk of this technical oversight is achieved through reviewing and
-approving patches. Specifics on the patch approval process can be found on the
-[SPDK development](https://spdk.io/development) page.
+approving patches. Specifics on the patch approval process can be found in
+[CONTRIBUTING.md](CONTRIBUTING.md#core).
 
 Other roles and responsibilities of the core maintainers include:
 

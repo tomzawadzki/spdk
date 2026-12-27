@@ -77,8 +77,8 @@ If you are behind a corporate firewall, configure the following proxy settings.
 
 ## Download SPDK from GitHub
 
-Use git to clone a new spdk repository. GerritHub can also be used. See the instructions at
-[spdk.io](http://www.spdk.io/development/#gerrithub) to setup your GerritHub account. Note that this spdk
+Use git to clone a new spdk repository. Gerrit can also be used. See the instructions in
+[CONTRIBUTING.md](../../CONTRIBUTING.md#Gerrit) to setup your Gerrit account. Note that this spdk
 repository will be rsync'd into your VM, so you can use this repository to continue development within the VM.
 
 ## Create a Virtual Box
