@@ -17,6 +17,12 @@ deprecation.md: ../deprecation.md
 	$(Q)sed -e 's/^# Deprecation/# Deprecation {#deprecation}/' \
 	    < $< > $@
 
+# Doxygen drops a single % in inline code.
+contributing.md: ../CONTRIBUTING.md
+	$(Q)sed -e 's/^# SPDK Development/# SPDK Development {#contributing}/' \
+	    -e '/`.*%/s/%/%%/g' \
+	    < $< > $@
+
 changelog.md:
 	$(Q)$(SPDK_ROOT_DIR)/scripts/changelog.py --dry-run > $@.tmp
 	$(Q)sed -e 's/^# Changelog/# Changelog {#changelog}/' \
@@ -31,9 +37,9 @@ jsonrpc: $(SPDK_ROOT_DIR)/doc/jsonrpc.md
 $(SPDK_ROOT_DIR)/doc/jsonrpc.md: $(SPDK_ROOT_DIR)/scripts/genrpc.py $(SPDK_ROOT_DIR)/schema/schema.yaml $(SPDK_ROOT_DIR)/doc/jsonrpc.md.jinja2
 	$(Q)$(SPDK_ROOT_DIR)/scripts/genrpc.py --schema $(SPDK_ROOT_DIR)/schema/schema.yaml --doc > $@
 
-doc: jsonrpc $(DOXYFILE) changelog.md deprecation.md
+doc: jsonrpc $(DOXYFILE) changelog.md contributing.md deprecation.md
 	$(Q)rm -rf "$(OUTPUT_DIRECTORY)"
 	$(Q)doxygen "$(DOXYFILE)"
 
 clean:
-	$(Q)rm -rf "$(OUTPUT_DIRECTORY)" changelog.md changelog.md.tmp deprecation.md jsonrpc.md
+	$(Q)rm -rf "$(OUTPUT_DIRECTORY)" changelog.md changelog.md.tmp contributing.md deprecation.md jsonrpc.md

@@ -9,4 +9,5 @@
 - @subpage driver_modules
 - @subpage tools
 - @subpage ci_tools
+- @subpage contributing
 - @subpage performance_reports
