@@ -363,6 +363,11 @@ function install_doxygen() {
 	# Doxygen 1.18.0
 	local release=8e760943e5d9581a444cf327f43a0b4d20d29482
 
+	# A build from git reports its commit as well.
+	if [[ $(doxygen --version 2> /dev/null) == *"$release"* ]]; then
+		return 0
+	fi
+
 	rm -rf "$GIT_REPOS/doxygen"
 
 	git clone "$GIT_REPO_DOXYGEN" "$GIT_REPOS/doxygen"
