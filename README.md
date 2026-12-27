@@ -5,11 +5,6 @@
 [![PyPI Latest Release](https://img.shields.io/pypi/v/spdk.svg)](https://pypi.org/project/spdk/)
 [![PyPI Downloads](https://img.shields.io/pypi/dm/spdk.svg?label=PyPI%20downloads)](https://pypi.org/project/spdk/)
 
-NOTE: The SPDK mailing list has moved to a new location. Please visit
-[this URL](https://lists.linuxfoundation.org/mailman/listinfo/spdk) to subscribe
-at the new location. Subscribers from the old location will not be automatically
-migrated to the new location.
-
 The Storage Performance Development Kit ([SPDK](http://www.spdk.io)) provides a set of tools
 and libraries for writing high performance, scalable, user-mode storage
 applications. It achieves high performance by moving all of the necessary
