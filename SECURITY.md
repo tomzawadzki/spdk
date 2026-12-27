@@ -43,4 +43,4 @@ Sub-team members are responsible for the following process:
 ## Current CVEs and Threat Models
 
 The list of SPDK CVE entries and the threat models by use case are on the
-[SPDK CVE and threat modeling page](https://spdk.io/cve_threat/).
+[SPDK CVE and threat modeling page](doc/contributing/security.md).
